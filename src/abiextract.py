@@ -1,8 +1,14 @@
-'''Core ABI parsing and Keccak-256 helpers.'''
+'''Extract Ethereum ABI function selectors and event topics.'''
 
 from __future__ import annotations
 
+import argparse
+import json
+import sys
+from pathlib import Path
 from typing import Any
+
+from selector_store import load_entries, save_entries
 
 MASK = (1 << 64) - 1
 
@@ -123,3 +129,66 @@ def extract_entries(abi: Any) -> list[dict[str, str]]:
         identifier = '0x' + (digest[:8] if kind == 'function' else digest)
         entries.append({'kind': kind, 'name': name, 'signature': signature, 'identifier': identifier})
     return entries
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog='abiextract', description='Extract selectors and event topics from ABI JSON.')
+    parser.add_argument('abi', nargs='?', help='Path to an ABI JSON file')
+    parser.add_argument('--selectors', action='store_true', help='Show function selectors')
+    parser.add_argument('--events', action='store_true', help='Show event topic hashes')
+    parser.add_argument('--json', action='store_true', help='Emit JSON')
+    parser.add_argument('--store', type=Path, help='SQLite cache path')
+    parser.add_argument('--list', action='store_true', help='List cached entries')
+    return parser
+
+
+def _emit(entries: list[dict[str, str]], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(entries, indent=2))
+        return
+    for entry in entries:
+        ident = entry['identifier']
+        kind = entry['kind']
+        signature = entry['signature']
+        print(f'{ident}  {kind:<8} {signature}')
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.list:
+        if not args.store:
+            print('abiextract: --list requires --store', file=sys.stderr)
+            return 2
+        _emit(load_entries(args.store), args.json)
+        return 0
+    if not args.abi:
+        parser.error('an ABI file is required unless --list is used')
+    try:
+        abi = json.loads(Path(args.abi).read_text(encoding='utf-8'))
+    except OSError as exc:
+        print(f'abiextract: cannot read {args.abi}: {exc}', file=sys.stderr)
+        return 1
+    except json.JSONDecodeError as exc:
+        print(f'abiextract: invalid JSON: {exc}', file=sys.stderr)
+        return 1
+    try:
+        entries = extract_entries(abi)
+    except ValueError as exc:
+        print(f'abiextract: {exc}', file=sys.stderr)
+        return 1
+    if args.store:
+        save_entries(args.store, entries, str(args.abi))
+    if args.selectors or args.events:
+        kinds = set()
+        if args.selectors:
+            kinds.add('function')
+        if args.events:
+            kinds.add('event')
+        entries = [entry for entry in entries if entry['kind'] in kinds]
+    _emit(entries, args.json)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
